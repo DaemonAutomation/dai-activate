@@ -58,7 +58,7 @@
   </div>
 
   <div class="card">
-    <h2>3 · Make the activation key</h2>
+    <h2>3 · Make and save the activation key</h2>
     <div class="row">
       <div>
         <label for="customer">Customer and PC, for our records</label>
@@ -77,9 +77,9 @@
   </div>
 
   <div class="card">
-    <h2>4 · Save and deliver</h2>
-    <div class="muted">Always press Save to Cloud, even when you send the key yourself. Step 2 can only recognize a PC whose key was saved.</div>
-    <button id="staffSaveBtn" type="button" onclick="saveToCloud()" disabled>Save to Cloud</button>
+    <h2>4 · Deliver</h2>
+    <div class="muted">Each key is saved to the cloud by itself, so the customer only has to press Activate from web. You can also send it.</div>
+    <button id="staffSaveBtn" type="button" onclick="saveToCloud()" style="display:none;">Save to Cloud again</button>
     <button id="downloadFileBtn" class="secondary" onclick="downloadActivationFile()" disabled>Download activation JSON</button>
     <button id="emailCodeBtn" class="secondary" onclick="emailActivationCode()" disabled>Email activation code</button>
     <div id="deliveryOut"></div>
@@ -91,7 +91,7 @@ const STORE_URL = 'https://script.google.com/macros/s/AKfycbwCw_kXz6yPJje-2H7QVP
 const APP = 'SFW';
 const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Fire and Safety Watch' };
 const PLACES = { DAdI: 'View', SFW: 'Model' };
-const OUTPUT_BUTTONS = ['staffSaveBtn', 'downloadFileBtn', 'emailCodeBtn'];
+const OUTPUT_BUTTONS = ['downloadFileBtn', 'emailCodeBtn'];
 
 function b64ToBytes(b64){ let s=(b64||'').replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4)s+='='; const bin=atob(s); const a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i); return a; }
 function bytesToB64(a){ let s=''; for(let i=0;i<a.length;i++)s+=String.fromCharCode(a[i]); return btoa(s); }
@@ -127,6 +127,7 @@ function clearActivation(){
   _lastCode = null;
   OUTPUT_BUTTONS.forEach(id => { document.getElementById(id).disabled = true; });
   setHTML('genOut', ''); setHTML('deliveryOut', '');
+  document.getElementById('staffSaveBtn').style.display = 'none';
   document.getElementById('qrout').style.display = 'none';
 }
 
@@ -244,7 +245,8 @@ async function generate(){
     OUTPUT_BUTTONS.forEach(id => { document.getElementById(id).disabled = false; });
 
     setHTML('genOut',
-      '<div class="ok" style="margin-top:10px;">Activation key — save it to the cloud, or send it to the customer:</div>'+
+      '<div class="ok" style="margin-top:10px;">Activation key:</div>'+
+      '<div id="saveOut" aria-live="polite"></div>'+
       '<textarea id="actCode" readonly onclick="this.select()" style="margin-top:6px;min-height:80px;">'+code+'</textarea>'+
       '<button class="secondary" onclick="copyCode(this)">Copy code</button>');
     // QR is a convenience; if the QR library failed to load, the code above still stands.
@@ -253,6 +255,7 @@ async function generate(){
       qel.style.display='inline-block'; qel.innerHTML='';
       new QRCode(qel, { text: code, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
     }catch(_){ document.getElementById('qrout').style.display='none'; }
+    await saveKey();
   }catch(e){ setHTML('genOut','<div class="err" style="margin-top:10px;">'+escapeHTML(e.message)+'</div>'); }
 }
 
@@ -286,6 +289,27 @@ function activationRecord(){
   };
 }
 
+// Save the new key, then read it back. The store checks the signature before it saves, and a web page cannot
+// read its answer, so finding the key there is the proof.
+async function saveKey(){
+  const {data} = activationRecord(), {name, code} = data.activations[0], app = data.app, fp = data.fingerprint;
+  setHTML('saveOut', '<div class="muted">Saving to the cloud…</div>');
+  let saved = false;
+  try{
+    await fetch(STORE_URL, { method: 'POST', mode: 'no-cors', body: new URLSearchParams({ action: 'save', app, fp, name, code }) });
+    for(let i = 0; i < 4 && !saved; i++){
+      if(i) await new Promise(done => setTimeout(done, 2000));
+      const answer = await fetch(STORE_URL + '?' + new URLSearchParams({ action: 'get', app, fp }));
+      saved = ((await answer.json()).activations || []).some(a => a.code === code);
+    }
+  }catch(_){}
+  if(_lastCode !== code) return;
+  document.getElementById('staffSaveBtn').style.display = saved ? 'none' : '';
+  setHTML('saveOut', saved ? '<div class="ok">Saved to the cloud. The customer can press Activate from web.</div>' :
+    '<div class="err">Not saved to the cloud. Check the signing password: with a wrong one, this key does not work. Save to Cloud again, in step 4, shows the reason.</div>');
+}
+
+// Tries once more in a new tab, where the store's own answer can be read.
 function saveToCloud(){
   try {
     const {data} = activationRecord();
