@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fire and Safety Watch Activation — Vendor Tool</title>
+<!--
+  Vendor activation tool for Fire and Safety Watch. Automation, Advanced, Asset and Appearance
+  Intelligence keep their own activation page; this one only checks their saved licenses.
+  Paste a customer's request, see whether that PC already has a license, enter the signing
+  password, and it produces an Ed25519-signed activation key. The app verifies it with the
+  matching public key. Signing runs in the browser and the password is never stored or sent.
+-->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha384-3zSEDfvllQohrq0PHL1fOXJuC/jSOO34H46t6UQfobFOmxE5BpjjaIJY5F2/bMnU" crossorigin="anonymous"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tweetnacl/1.0.3/nacl.min.js" integrity="sha384-LMUiUHpaYNGZFzWFRjsADnCSqae1Mk5llcUOHOLDhCxkyF2cdsWAueTZAzV+swW/" crossorigin="anonymous"></script>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif; background:#121416; color:#f2f4f7; line-height:1.45; }
+  .wrap { max-width:760px; margin:0 auto; padding:18px 16px 60px; }
+  h1 { font-size:22px; margin:8px 0 2px; }
+  .sub { color:#9aa4ad; font-size:13px; margin-bottom:18px; }
+  .card { background:#1a1d21; border:1px solid #2a2f35; border-radius:10px; padding:16px; margin:14px 0; }
+  .card h2 { font-size:15px; margin:0 0 10px; color:#cbd5e1; }
+  label { display:block; font-size:12px; color:#9aa4ad; margin:10px 0 4px; }
+  textarea, input { width:100%; background:#0e1012; color:#f2f4f7; border:1px solid #2a2f35; border-radius:8px; padding:10px; font-size:14px; font-family:ui-monospace,Consolas,monospace; }
+  textarea { resize:vertical; min-height:64px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:180px; }
+  button { background:#2563eb; color:#fff; border:0; border-radius:8px; padding:11px 16px; font-size:14px; font-weight:600; cursor:pointer; margin-top:12px; }
+  button.secondary { background:#2a2f35; }
+  button:disabled { opacity:.5; cursor:default; }
+  .ok { color:#34d399; } .err { color:#f87171; } .muted { color:#9aa4ad; font-size:12px; }
+  .pill { display:inline-block; background:#2a2f35; border-radius:999px; padding:2px 9px; font-size:12px; margin:0 6px 6px 0; }
+  .verdict { color:#f2f4f7; border-left:4px solid #9aa4ad; background:#0e1012; border-radius:6px; padding:10px 12px; font-size:14px; }
+  .verdict b { display:block; font-size:15px; margin-bottom:2px; }
+  .verdict.good { border-color:#34d399; } .verdict.ask { border-color:#fbbf24; } .verdict.bad { border-color:#f87171; }
+  .lic { border-top:1px solid #2a2f35; padding:8px 0; font-size:13px; overflow-wrap:anywhere; }
+  #qrout { background:#fff; padding:12px; border-radius:8px; display:inline-block; margin-top:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Fire and Safety Watch Activation</h1>
+  <div class="sub">Vendor tool. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
+
+  <div class="card">
+    <h2>1 · Paste the customer's request</h2>
+    <label for="reqInput">The <span class="muted">DAI-REQ-v2.…</span> code (from the QR they sent):</label>
+    <textarea id="reqInput" placeholder="DAI-REQ-v2.…"></textarea>
+    <button class="secondary" onclick="parseRequest()">Read request</button>
+    <div id="reqInfo" style="margin-top:10px;"></div>
+  </div>
+
+  <div class="card">
+    <h2>2 · Does this PC already have a license?</h2>
+    <div id="licenseInfo" class="muted" aria-live="polite">Read a request first.</div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Make the activation key</h2>
+    <div class="row">
+      <div>
+        <label for="customer">Customer and PC, for our records</label>
+        <input id="customer" type="text" maxlength="100" placeholder="Acme Lumber, control room PC" autocomplete="off" />
+      </div>
+      <div>
+        <label for="exp">Expires</label>
+        <input id="exp" type="date" />
+      </div>
+    </div>
+    <label for="key">Fire and Safety Watch signing password. Never stored or sent.</label>
+    <input id="key" type="text" placeholder="signing password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+    <button onclick="generate()">Generate activation key</button>
+    <div id="genOut"></div>
+    <div style="text-align:center;"><div id="qrout" style="display:none;"></div></div>
+  </div>
+
+  <div class="card">
+    <h2>4 · Save and deliver</h2>
+    <div class="muted">Always press Save to Cloud, even when you send the key yourself. Step 2 can only recognize a PC whose key was saved.</div>
+    <button id="staffSaveBtn" type="button" onclick="saveToCloud()" disabled>Save to Cloud</button>
+    <button id="downloadFileBtn" class="secondary" onclick="downloadActivationFile()" disabled>Download activation JSON</button>
+    <button id="emailCodeBtn" class="secondary" onclick="emailActivationCode()" disabled>Email activation code</button>
+    <div id="deliveryOut"></div>
+  </div>
+</div>
+
+<script>
+const STORE_URL = 'https://script.google.com/macros/s/AKfycbwCw_kXz6yPJje-2H7QVPYPyvL0lc7NARCQEUv2nBcjOyp2bMUHQtVLwJ1-URbcY9uC/exec';
+const APP = 'SFW';
+const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Fire and Safety Watch' };
+const PLACES = { DAdI: 'View', SFW: 'Model' };
+const OUTPUT_BUTTONS = ['staffSaveBtn', 'downloadFileBtn', 'emailCodeBtn'];
+
+function b64ToBytes(b64){ let s=(b64||'').replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4)s+='='; const bin=atob(s); const a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i); return a; }
+function bytesToB64(a){ let s=''; for(let i=0;i<a.length;i++)s+=String.fromCharCode(a[i]); return btoa(s); }
+function bytesToB64url(a){ return bytesToB64(a).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+function strToBytes(s){ return new TextEncoder().encode(s); }
+function jsonToB64url(o){ return bytesToB64url(strToBytes(JSON.stringify(o))); }
+function b64urlToJson(s){ return JSON.parse(new TextDecoder().decode(b64ToBytes(s))); }
+function setHTML(id,html){ document.getElementById(id).innerHTML = html; }
+function escapeHTML(value){
+  return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
+}
+
+// Sign with the Ed25519 private key derived from the signing password (seed = SHA-256(password)).
+// The deployed app verifies with the matching public key; no secret is stored in the app or here.
+async function ed25519Sign(passwordStr, msgStr){
+  const seedBuf = await crypto.subtle.digest('SHA-256', strToBytes(passwordStr));
+  const kp = nacl.sign.keyPair.fromSeed(new Uint8Array(seedBuf));
+  return nacl.sign.detached(strToBytes(msgStr), kp.secretKey);
+}
+
+// The PC's identity, calculated the same way as in the app and the cloud store.
+async function fingerprintOf(hw){
+  const stable = { hwv: hw.hwv };
+  ['machine_guid', 'volume_serial'].forEach(k => { if(k in hw) stable[k] = hw[k]; });
+  const binding = Object.keys(stable).length > 1 ? stable : hw;
+  const digest = await crypto.subtle.digest('SHA-256', strToBytes(JSON.stringify(binding, Object.keys(binding).sort())));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+let _req = null, _lastCode = null, _customer = '';
+
+function clearActivation(){
+  _lastCode = null;
+  OUTPUT_BUTTONS.forEach(id => { document.getElementById(id).disabled = true; });
+  setHTML('genOut', ''); setHTML('deliveryOut', '');
+  document.getElementById('qrout').style.display = 'none';
+}
+
+function parseRequest(){
+  clearActivation();
+  _req = null;
+  setHTML('licenseInfo', 'Read a request first.');
+  try{
+    const raw = document.getElementById('reqInput').value;
+    const marker = 'DAI-REQ-v2.';
+    const idx = raw.indexOf(marker);
+    if(idx < 0) throw new Error('No DAI-REQ-v2 request code found in what you pasted.');
+    const req = b64urlToJson(raw.slice(idx + marker.length).trim());
+    if(req.v !== 2) throw new Error('Request is from an old licensing version.');
+    if(!req.hw || req.hw.hwv !== 3) throw new Error('Request is missing the v3 hardware binding.');
+    if(!Object.prototype.hasOwnProperty.call(NAMES, req.app)) throw new Error('Request is from an unknown application.');
+    if(!/^[a-f0-9]{64}$/.test(req.fp || '')) throw new Error('Request has no fingerprint. Ask for a fresh one.');
+    if(req.app === APP && (!req.mid || !req.ver || !Number.isInteger(req.inst))) throw new Error('Request names no model. Ask for a fresh one.');
+    const pills = [NAMES[req.app], 'PC ' + req.fp.slice(0, 12)];
+    if(req.inst !== undefined) pills.push((PLACES[req.app] || 'Place') + ' ' + req.inst);
+    if(req.mid) pills.push(req.mid + ' v' + (req.ver || '?'));
+    setHTML('reqInfo', pills.map(t => '<span class="pill">' + escapeHTML(t) + '</span>').join('') +
+      (req.app === APP ? '' : '<div class="err">This page makes keys for Fire and Safety Watch only. Step 2 still checks this PC; make its key on the usual DAI Activation page.</div>'));
+    _req = req;
+    checkLicense(req);
+  }catch(e){ setHTML('reqInfo','<div class="err">'+escapeHTML(e.message)+'</div>'); }
+}
+
+function verdict(kind, title, text){
+  return '<div class="verdict ' + kind + '"><b>' + escapeHTML(title) + '</b>' + escapeHTML(text) + '</div>';
+}
+function isoDate(d){ return Array.isArray(d) && d.length === 3 ? d[0] + '-' + String(d[1]).padStart(2,'0') + '-' + String(d[2]).padStart(2,'0') : ''; }
+
+// Which hardware differs. Windows' own ID and the drive's serial number are what found the record, and
+// both survive when a drive is copied into another computer; the network cards and processor do not.
+function changedHardware(now, then){
+  const changed = [];
+  const a = now.nics || [], b = (then && then.nics) || [];
+  if(a.length && b.length && !a.some(n => b.includes(n))) changed.push('network cards');
+  if(now.cpu && then && then.cpu && now.cpu !== then.cpu) changed.push('processor');
+  return changed;
+}
+
+// Tell a repair (this PC had this license) from a new computer.
+function licenseReport(req, saved, today){
+  const rows = saved.map(a => {
+    let p = {};
+    try{ p = b64urlToJson(String(a.code).split('.')[1]); }catch(_){}
+    return { name: a.name || 'no name', created: a.created || '?', exp: isoDate(p.exp || a.exp), p: p };
+  });
+  if(!rows.length) return verdict('ask', 'No license is saved for this PC.',
+    'It is a new computer, or this computer got a new drive or a fresh Windows, or its earlier key was never saved to the cloud. Ask the customer which, before giving a free key.');
+
+  const changes = rows.map(r => changedHardware(req.hw, r.p.hw));
+  const same = r => r.p.mid === req.mid && r.p.ver === req.ver && r.p.inst === req.inst;
+  const mine = rows.filter(same), valid = mine.filter(r => r.exp >= today);
+  let top;
+  if(changes.every(c => c.length)) top = verdict('bad', 'Same Windows, but different ' + changes[0].join(' and ') + '.',
+    'A part was replaced, or the drive was copied into another computer. Ask the customer before giving a key.');
+  else if(valid.length) top = verdict('good', 'This PC already has this license, until ' + valid[0].exp + '.',
+    'It is a repair, not a new computer. Ask the customer to press Activate from web. If that does not work, a new key for this same PC is fine.');
+  else if(mine.length) top = verdict('ask', 'This PC had this license until ' + mine[0].exp + '.',
+    'It is the same computer. The license has expired, so this is a renewal.');
+  else top = verdict('ask', 'We know this PC, but not with this model in this place.',
+    'It is the same computer asking for another model, another version, or another place. Compare it with the list below.');
+  return top + '<div style="margin-top:10px;">' + rows.map(r => '<div class="lic">' + escapeHTML(r.name) + '<div class="muted">' +
+    escapeHTML((r.p.inst !== undefined ? (PLACES[req.app] || 'Place') + ' ' + r.p.inst + ' · ' : '') + (r.p.mid ? r.p.mid + ' v' + r.p.ver + ' · ' : '') +
+    'saved ' + r.created + ' · expires ' + (r.exp || '?')) + '</div></div>').join('') + '</div>';
+}
+
+async function checkLicense(req){
+  setHTML('licenseInfo', 'Checking the licenses saved for this PC…');
+  let html;
+  try{
+    if(await fingerprintOf(req.hw) !== req.fp) throw new Error('the request was changed after the app made it');
+    const answer = await fetch(STORE_URL + '?' + new URLSearchParams({ action: 'get', app: req.app, fp: req.fp }));
+    const data = await answer.json();
+    if(!Array.isArray(data.activations)) throw new Error(data.error || 'unexpected answer');
+    const now = new Date();
+    html = licenseReport(req, data.activations, isoDate([now.getFullYear(), now.getMonth() + 1, now.getDate()]));
+  }catch(e){
+    html = verdict('bad', 'The license check did not work.', 'So we do not know whether this PC is new: ' + e.message + '. Read the request again.');
+  }
+  if(_req === req) setHTML('licenseInfo', html);
+}
+
+async function generate(){
+  clearActivation();
+  try{
+    const req = _req;
+    if(!req) throw new Error('Read a valid request first (step 1).');
+    if(req.app !== APP) throw new Error('This page makes keys for Fire and Safety Watch only.');
+    const customer = document.getElementById('customer').value.trim();
+    if(!customer) throw new Error('Enter the customer, so we can recognize this PC next time.');
+    const keyStr = document.getElementById('key').value.trim();
+    if(!keyStr) throw new Error('Enter the signing password.');
+    const expStr = document.getElementById('exp').value;
+    if(!expStr) throw new Error('Set an expiration date.');
+    const tidBytes = new Uint8Array(8); crypto.getRandomValues(tidBytes);
+    // The key only names the model, its place and this PC. Fire and Safety Watch needs no model key.
+    const payload = { v:2, app: APP, hw: req.hw, exp: expStr.split('-').map(n => parseInt(n,10)), tid: bytesToB64url(tidBytes),
+                      inst: req.inst, mid: req.mid, ver: req.ver };
+    const payloadB64 = jsonToB64url(payload);
+    const code = 'DAI-ACT-v2.' + payloadB64 + '.' + bytesToB64url(await ed25519Sign(keyStr, payloadB64));
+    if(_req !== req) return;
+    _lastCode = code; _customer = customer;
+    OUTPUT_BUTTONS.forEach(id => { document.getElementById(id).disabled = false; });
+
+    setHTML('genOut',
+      '<div class="ok" style="margin-top:10px;">Activation key — save it to the cloud, or send it to the customer:</div>'+
+      '<textarea id="actCode" readonly onclick="this.select()" style="margin-top:6px;min-height:80px;">'+code+'</textarea>'+
+      '<button class="secondary" onclick="copyCode(this)">Copy code</button>');
+    // QR is a convenience; if the QR library failed to load, the code above still stands.
+    try{
+      const qel = document.getElementById('qrout');
+      qel.style.display='inline-block'; qel.innerHTML='';
+      new QRCode(qel, { text: code, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
+    }catch(_){ document.getElementById('qrout').style.display='none'; }
+  }catch(e){ setHTML('genOut','<div class="err" style="margin-top:10px;">'+escapeHTML(e.message)+'</div>'); }
+}
+
+function copyCode(btn){
+  const el = document.getElementById('actCode');
+  if(!el) return;
+  el.focus(); el.select(); el.setSelectionRange(0, el.value.length);
+  const flash = ()=>{ const t=btn.textContent; btn.textContent='Copied!'; setTimeout(()=>{ btn.textContent=t; }, 1200); };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(el.value).then(flash).catch(()=>{ try{ document.execCommand('copy'); flash(); }catch(_){} });
+  } else {
+    try{ document.execCommand('copy'); flash(); }catch(_){}
+  }
+}
+
+function activationRecord(){
+  if(!_lastCode || !_req) throw new Error('Generate an activation key first.');
+  return {
+    fileName: APP + '_' + _req.fp + '.json',
+    data: {
+      v: 1,
+      app: APP,
+      fingerprint: _req.fp,
+      activations: [{
+        name: _customer,
+        exp: b64urlToJson(_lastCode.split('.')[1]).exp,
+        created: new Date().toISOString().slice(0,10),
+        code: _lastCode
+      }]
+    }
+  };
+}
+
+function saveToCloud(){
+  try {
+    const {data} = activationRecord();
+    const entry = data.activations[0];
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = STORE_URL;
+    form.target = '_blank';
+    for (const [name, value] of Object.entries({action: 'save', app: data.app, fp: data.fingerprint, name: entry.name, code: entry.code})) {
+      const field = document.createElement('input');
+      field.type = 'hidden';
+      field.name = name;
+      field.value = value;
+      form.appendChild(field);
+    }
+    document.body.appendChild(form);
+    try { form.submit(); } finally { form.remove(); }
+    setHTML('deliveryOut', '<div class="muted">The new tab says whether it was saved.</div>');
+  } catch(e) { setHTML('deliveryOut', '<div class="err">'+escapeHTML(e.message)+'</div>'); }
+}
+
+function downloadActivationFile(){
+  try{
+    const record = activationRecord();
+    const blob = new Blob([JSON.stringify(record.data, null, 2) + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = record.fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 500);
+    setHTML('deliveryOut','<div class="ok">Downloaded '+escapeHTML(record.fileName)+'.</div>');
+  }catch(e){ setHTML('deliveryOut','<div class="err">Download failed: '+escapeHTML(e.message)+'</div>'); }
+}
+
+function emailActivationCode(){
+  try{
+    const record = activationRecord();
+    const subject = 'Fire and Safety Watch activation code - ' + record.data.fingerprint.slice(0,12);
+    const body = ['Paste this activation code into Fire and Safety Watch, Config, Models, Activate:', '', _lastCode].join('\n');
+    location.href = 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
+  }catch(e){ setHTML('deliveryOut','<div class="err">Email failed: '+escapeHTML(e.message)+'</div>'); }
+}
+
+// If opened from the app's QR code or link (…?req=DAI-REQ-v2.…), fill in and read the request.
+(function(){
+  const r = new URLSearchParams(location.search).get('req');
+  if(r){ document.getElementById('reqInput').value = r; parseRequest(); }
+})();
+</script>
+</body>
+</html>
