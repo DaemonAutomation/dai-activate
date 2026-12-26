@@ -160,53 +160,61 @@ function verdict(kind, title, text){
 }
 function isoDate(d){ return Array.isArray(d) && d.length === 3 ? d[0] + '-' + String(d[1]).padStart(2,'0') + '-' + String(d[2]).padStart(2,'0') : ''; }
 
-// Which hardware differs. Windows' own ID and the drive's serial number are what found the record, and
-// both survive when a drive is copied into another computer; the network cards and processor do not.
-function changedHardware(now, then){
-  const changed = [];
-  const a = now.nics || [], b = (then && then.nics) || [];
-  if(a.length && b.length && !a.some(n => b.includes(n))) changed.push('network cards');
-  if(now.cpu && then && then.cpu && now.cpu !== then.cpu) changed.push('processor');
-  return changed;
+// Tell a repair (this PC had this license) from a new computer. The store returns every saved key that shares
+// hardware with this PC. The same Windows and drive is the same PC. Its network cards change on their own, on
+// laptops and docks, so they never speak against it; they do find a PC again after a fresh Windows or a new drive.
+function licenseReport(req, data, today){
+  const rows = data.matches.map(r => Object.assign({}, r, { exp: isoDate(r.exp) }));
+  const known = rows.filter(r => r.same.windows && r.same.drive);
+  const likely = rows.filter(r => r.same.cpu && (r.same.windows || r.same.cards));
+  const mine = known.filter(r => r.mid === req.mid && r.ver === req.ver && r.inst === req.inst);
+  const valid = mine.filter(r => r.exp >= today), web = valid.find(r => r.web);
+  const last = mine.map(r => r.exp).sort().pop();
+  let top;
+  if(known.length && !known.some(r => r.same.cpu)) top = verdict('bad', 'Same Windows and drive, but a different processor.',
+    'The drive was probably moved or copied into another computer. Ask the customer before giving a key.');
+  else if(web) top = verdict('good', 'This PC already has this license, until ' + web.exp + '.',
+    'It is a repair, not a new computer. Ask the customer to press Activate from web. If that does not work, a new key for this same PC is fine.');
+  else if(valid.length) top = verdict('good', 'This PC already has this license, until ' + valid[0].exp + '.',
+    'It is a repair, not a new computer. Its key was saved in an older way that Activate from web cannot find, so make a new key.');
+  else if(mine.length) top = verdict('ask', 'This PC had this license until ' + last + '.',
+    'It is the same computer. The license has expired, so this is a renewal.');
+  else if(known.length) top = verdict('ask', 'We know this PC, but not with this model in this place.',
+    'It is the same computer asking for another model, another version, or another place. Compare it with the list below.');
+  else if(likely.length) top = verdict('ask', 'Probably a PC we know, with a fresh Windows or a new drive.',
+    'It shares hardware with the PC below. If the customer and their story match, it is a repair: make a new key.');
+  else if(rows.length) top = verdict('ask', 'Probably a new computer.',
+    'It shares only a small trace with the PC below, such as a network adapter that was moved. Ask the customer before giving a free key.');
+  else top = verdict('ask', 'No saved license matches this PC.',
+    'None of the ' + data.searched + ' saved PCs shares its Windows, drive or network cards. It is a new computer, or its key was never saved to the cloud. Ask the customer before giving a free key.');
+  if(data.unreadable) top += '<div class="err" style="margin-top:8px;">' + Number(data.unreadable) + ' saved records could not be read, so this answer may be incomplete.</div>';
+  const shown = rows.slice(0, 12);
+  return top + '<div style="margin-top:10px;">' + shown.map(r => '<div class="lic">' + escapeHTML(r.name || 'no name') + '<div class="muted">' +
+    escapeHTML((r.inst !== undefined ? (PLACES[req.app] || 'Place') + ' ' + r.inst + ' · ' : '') + (r.mid ? r.mid + ' v' + r.ver + ' · ' : '') +
+    'saved ' + (r.created || '?') + ' · expires ' + (r.exp || '?')) + '<br>' + escapeHTML('Same: ' + sharedHardware(r)) + '</div></div>').join('') +
+    (rows.length > shown.length ? '<div class="lic muted">and ' + (rows.length - shown.length) + ' older</div>' : '') + '</div>';
 }
 
-// Tell a repair (this PC had this license) from a new computer.
-function licenseReport(req, saved, today){
-  const rows = saved.map(a => {
-    let p = {};
-    try{ p = b64urlToJson(String(a.code).split('.')[1]); }catch(_){}
-    return { name: a.name || 'no name', created: a.created || '?', exp: isoDate(p.exp || a.exp), p: p };
-  });
-  if(!rows.length) return verdict('ask', 'No license is saved for this PC.',
-    'It is a new computer, or this computer got a new drive or a fresh Windows, or its earlier key was never saved to the cloud. Ask the customer which, before giving a free key.');
-
-  const changes = rows.map(r => changedHardware(req.hw, r.p.hw));
-  const same = r => r.p.mid === req.mid && r.p.ver === req.ver && r.p.inst === req.inst;
-  const mine = rows.filter(same), valid = mine.filter(r => r.exp >= today);
-  let top;
-  if(changes.every(c => c.length)) top = verdict('bad', 'Same Windows, but different ' + changes[0].join(' and ') + '.',
-    'A part was replaced, or the drive was copied into another computer. Ask the customer before giving a key.');
-  else if(valid.length) top = verdict('good', 'This PC already has this license, until ' + valid[0].exp + '.',
-    'It is a repair, not a new computer. Ask the customer to press Activate from web. If that does not work, a new key for this same PC is fine.');
-  else if(mine.length) top = verdict('ask', 'This PC had this license until ' + mine[0].exp + '.',
-    'It is the same computer. The license has expired, so this is a renewal.');
-  else top = verdict('ask', 'We know this PC, but not with this model in this place.',
-    'It is the same computer asking for another model, another version, or another place. Compare it with the list below.');
-  return top + '<div style="margin-top:10px;">' + rows.map(r => '<div class="lic">' + escapeHTML(r.name) + '<div class="muted">' +
-    escapeHTML((r.p.inst !== undefined ? (PLACES[req.app] || 'Place') + ' ' + r.p.inst + ' · ' : '') + (r.p.mid ? r.p.mid + ' v' + r.p.ver + ' · ' : '') +
-    'saved ' + r.created + ' · expires ' + (r.exp || '?')) + '</div></div>').join('') + '</div>';
+function sharedHardware(r){
+  const same = [];
+  if(r.same.windows) same.push('Windows');
+  if(r.same.drive) same.push('drive');
+  if(r.same.cards) same.push(r.same.cards + ' of ' + r.savedCards + ' network cards');
+  if(r.same.cpu) same.push('processor size');
+  return same.join(', ');
 }
 
 async function checkLicense(req){
-  setHTML('licenseInfo', 'Checking the licenses saved for this PC…');
+  setHTML('licenseInfo', 'Searching the saved licenses for this PC… This can take up to half a minute.');
   let html;
   try{
     if(await fingerprintOf(req.hw) !== req.fp) throw new Error('the request was changed after the app made it');
-    const answer = await fetch(STORE_URL + '?' + new URLSearchParams({ action: 'get', app: req.app, fp: req.fp }));
+    const answer = await fetch(STORE_URL + '?' + new URLSearchParams({ action: 'match', app: req.app, fp: req.fp, machine_guid: req.hw.machine_guid || '',
+      volume_serial: req.hw.volume_serial || '', cpu: req.hw.cpu || '', nics: (req.hw.nics || []).join(',') }));
     const data = await answer.json();
-    if(!Array.isArray(data.activations)) throw new Error(data.error || 'unexpected answer');
+    if(!Array.isArray(data.matches)) throw new Error(data.error || 'unexpected answer');
     const now = new Date();
-    html = licenseReport(req, data.activations, isoDate([now.getFullYear(), now.getMonth() + 1, now.getDate()]));
+    html = licenseReport(req, data, isoDate([now.getFullYear(), now.getMonth() + 1, now.getDate()]));
   }catch(e){
     html = verdict('bad', 'The license check did not work.', 'So we do not know whether this PC is new: ' + e.message + '. Read the request again.');
   }
