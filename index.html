@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Fire and Safety Watch Activation — Vendor Tool</title>
+<title>DAI Activation — Vendor Tool</title>
 <!--
   Vendor activation tool for Fire and Safety Watch. Automation, Advanced, Asset and Appearance
   Intelligence keep their own activation page; this one only checks their saved licenses.
@@ -41,8 +41,8 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>Fire and Safety Watch Activation</h1>
-  <div class="sub">Vendor tool. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
+  <h1>DAI Activation</h1>
+  <div class="sub">Vendor tool for Advanced Intelligence, Appearance Intelligence and Fire and Safety Watch. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
 
   <div class="card">
     <h2>1 · Paste the customer's request</h2>
@@ -69,7 +69,7 @@
         <input id="exp" type="date" />
       </div>
     </div>
-    <label for="key">Fire and Safety Watch signing password. Never stored or sent.</label>
+    <label for="key" id="keyLabel">Signing password of the application. Never stored or sent.</label>
     <input id="key" type="text" placeholder="signing password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
     <button onclick="generate()">Generate activation key</button>
     <div id="genOut"></div>
@@ -88,9 +88,13 @@
 
 <script>
 const STORE_URL = 'https://script.google.com/macros/s/AKfycbwCw_kXz6yPJje-2H7QVPYPyvL0lc7NARCQEUv2nBcjOyp2bMUHQtVLwJ1-URbcY9uC/exec';
-const APP = 'SFW';
+const MAKES = ['DAdI', 'DApI', 'SFW'];  // Automation and Asset keys are made on the usual DAI Activation page
 const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Fire and Safety Watch' };
-const PLACES = { DAdI: 'View', SFW: 'Model' };
+const PLACES = { DAdI: 'View', SFW: 'Model' };  // these activate one model at a time
+// An Advanced view's second model is numbered 10 x view + 2.
+function placeName(app, inst){
+  return app === 'DAdI' && inst >= 10 ? 'View ' + Math.floor(inst / 10) + ', Model ' + inst % 10 : (PLACES[app] || 'Place') + ' ' + inst;
+}
 const OUTPUT_BUTTONS = ['downloadFileBtn', 'emailCodeBtn'];
 
 function b64ToBytes(b64){ let s=(b64||'').replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/'); while(s.length%4)s+='='; const bin=atob(s); const a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i); return a; }
@@ -112,6 +116,17 @@ async function ed25519Sign(passwordStr, msgStr){
   return nacl.sign.detached(strToBytes(msgStr), kp.secretKey);
 }
 
+// The app's model key, locked to the asking PC with that PC's own public key, so only that PC can read it.
+async function lockedModelKey(app, passwordStr, publicKeyB64){
+  let modelKey = passwordStr.indexOf('::') >= 0 ? passwordStr : passwordStr + '::model-addons-v1';
+  if(app === 'DApI'){
+    const key = await crypto.subtle.importKey('raw', strToBytes(passwordStr), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    modelKey = 'appearance-v1:' + bytesToB64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, strToBytes('DaemonAI/Appearance/model/v1'))));
+  }
+  const pc = await crypto.subtle.importKey('spki', b64ToBytes(publicKeyB64), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+  return bytesToB64url(new Uint8Array(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, pc, strToBytes(modelKey))));
+}
+
 // The PC's identity, calculated the same way as in the app and the cloud store.
 async function fingerprintOf(hw){
   const stable = { hwv: hw.hwv };
@@ -121,7 +136,7 @@ async function fingerprintOf(hw){
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-let _req = null, _lastCode = null, _customer = '';
+let _req = null, _lastCode = null, _customer = '', _keyApp = null;
 
 function clearActivation(){
   _lastCode = null;
@@ -145,12 +160,18 @@ function parseRequest(){
     if(!req.hw || req.hw.hwv !== 3) throw new Error('Request is missing the v3 hardware binding.');
     if(!Object.prototype.hasOwnProperty.call(NAMES, req.app)) throw new Error('Request is from an unknown application.');
     if(!/^[a-f0-9]{64}$/.test(req.fp || '')) throw new Error('Request has no fingerprint. Ask for a fresh one.');
-    if(req.app === APP && (!req.mid || !req.ver || !Number.isInteger(req.inst))) throw new Error('Request names no model. Ask for a fresh one.');
+    if(PLACES[req.app] && (!req.mid || !req.ver || !Number.isInteger(req.inst))) throw new Error('Request names no model. Ask for a fresh one.');
+    if(['DAdI', 'DApI'].includes(req.app) && !req.ek) throw new Error('Request is missing the encryption key. Ask for a fresh one.');
     const pills = [NAMES[req.app], 'PC ' + req.fp.slice(0, 12)];
-    if(req.inst !== undefined) pills.push((PLACES[req.app] || 'Place') + ' ' + req.inst);
+    if(req.inst !== undefined) pills.push(placeName(req.app, req.inst));
     if(req.mid) pills.push(req.mid + ' v' + (req.ver || '?'));
     setHTML('reqInfo', pills.map(t => '<span class="pill">' + escapeHTML(t) + '</span>').join('') +
-      (req.app === APP ? '' : '<div class="err">This page makes keys for Fire and Safety Watch only. Step 2 still checks this PC; make its key on the usual DAI Activation page.</div>'));
+      (MAKES.includes(req.app) ? '' : '<div class="err">This page does not make keys for ' + NAMES[req.app] + '. Step 2 still checks this PC; make its key on the usual DAI Activation page.</div>'));
+    // Each application has its own password, so the one typed for another application does not stay.
+    if(_keyApp !== req.app) document.getElementById('key').value = '';
+    _keyApp = req.app;
+    document.getElementById('keyLabel').textContent = NAMES[req.app] + ' signing password. Never stored or sent.';
+    document.getElementById('key').placeholder = NAMES[req.app] + ' signing password';
     _req = req;
     checkLicense(req);
   }catch(e){ setHTML('reqInfo','<div class="err">'+escapeHTML(e.message)+'</div>'); }
@@ -191,7 +212,7 @@ function licenseReport(req, data, today){
   if(data.unreadable) top += '<div class="err" style="margin-top:8px;">' + Number(data.unreadable) + ' saved records could not be read, so this answer may be incomplete.</div>';
   const shown = rows.slice(0, 12);
   return top + '<div style="margin-top:10px;">' + shown.map(r => '<div class="lic">' + escapeHTML(r.name || 'no name') + '<div class="muted">' +
-    escapeHTML((r.inst !== undefined ? (PLACES[req.app] || 'Place') + ' ' + r.inst + ' · ' : '') + (r.mid ? r.mid + ' v' + r.ver + ' · ' : '') +
+    escapeHTML((r.inst !== undefined ? placeName(req.app, r.inst) + ' · ' : '') + (r.mid ? r.mid + ' v' + r.ver + ' · ' : '') +
     'saved ' + (r.created || '?') + ' · expires ' + (r.exp || '?')) + '<br>' + escapeHTML('Same: ' + sharedHardware(r)) + '</div></div>').join('') +
     (rows.length > shown.length ? '<div class="lic muted">and ' + (rows.length - shown.length) + ' older</div>' : '') + '</div>';
 }
@@ -227,17 +248,18 @@ async function generate(){
   try{
     const req = _req;
     if(!req) throw new Error('Read a valid request first (step 1).');
-    if(req.app !== APP) throw new Error('This page makes keys for Fire and Safety Watch only.');
+    if(!MAKES.includes(req.app)) throw new Error('This page does not make keys for ' + NAMES[req.app] + '.');
     const customer = document.getElementById('customer').value.trim();
     if(!customer) throw new Error('Enter the customer, so we can recognize this PC next time.');
     const keyStr = document.getElementById('key').value.trim();
-    if(!keyStr) throw new Error('Enter the signing password.');
+    if(!keyStr) throw new Error('Enter the ' + NAMES[req.app] + ' signing password.');
     const expStr = document.getElementById('exp').value;
     if(!expStr) throw new Error('Set an expiration date.');
     const tidBytes = new Uint8Array(8); crypto.getRandomValues(tidBytes);
-    // The key only names the model, its place and this PC. Fire and Safety Watch needs no model key.
-    const payload = { v:2, app: APP, hw: req.hw, exp: expStr.split('-').map(n => parseInt(n,10)), tid: bytesToB64url(tidBytes),
-                      inst: req.inst, mid: req.mid, ver: req.ver };
+    const payload = { v:2, app: req.app, hw: req.hw, exp: expStr.split('-').map(n => parseInt(n,10)), tid: bytesToB64url(tidBytes) };
+    if(PLACES[req.app]) Object.assign(payload, { inst: req.inst, mid: req.mid, ver: req.ver });
+    // Fire and Safety Watch needs no model key.
+    if(req.app !== 'SFW') payload.emk = await lockedModelKey(req.app, keyStr, req.ek);
     const payloadB64 = jsonToB64url(payload);
     const code = 'DAI-ACT-v2.' + payloadB64 + '.' + bytesToB64url(await ed25519Sign(keyStr, payloadB64));
     if(_req !== req) return;
@@ -274,10 +296,10 @@ function copyCode(btn){
 function activationRecord(){
   if(!_lastCode || !_req) throw new Error('Generate an activation key first.');
   return {
-    fileName: APP + '_' + _req.fp + '.json',
+    fileName: _req.app + '_' + _req.fp + '.json',
     data: {
       v: 1,
-      app: APP,
+      app: _req.app,
       fingerprint: _req.fp,
       activations: [{
         name: _customer,
@@ -306,7 +328,7 @@ async function saveKey(){
   if(_lastCode !== code) return;
   document.getElementById('staffSaveBtn').style.display = saved ? 'none' : '';
   setHTML('saveOut', saved ? '<div class="ok">Saved to the cloud. The customer can press Activate from web.</div>' :
-    '<div class="err">Not saved to the cloud. Check the signing password: with a wrong one, this key does not work. Save to Cloud again, in step 4, shows the reason.</div>');
+    '<div class="err">Not saved to the cloud. Check that you used the ' + NAMES[app] + ' signing password: each application has its own, and with a wrong one this key does not work. Save to Cloud again, in step 4, shows the reason.</div>');
 }
 
 // Tries once more in a new tab, where the store's own answer can be read.
@@ -350,8 +372,8 @@ function downloadActivationFile(){
 function emailActivationCode(){
   try{
     const record = activationRecord();
-    const subject = 'Fire and Safety Watch activation code - ' + record.data.fingerprint.slice(0,12);
-    const body = ['Paste this activation code into Fire and Safety Watch, Config, Models, Activate:', '', _lastCode].join('\n');
+    const subject = NAMES[record.data.app] + ' activation code - ' + record.data.fingerprint.slice(0,12);
+    const body = ['Paste this activation code into ' + NAMES[record.data.app] + (record.data.app === 'SFW' ? ', Config, Models' : '') + ', Activate:', '', _lastCode].join('\n');
     location.href = 'mailto:?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body);
   }catch(e){ setHTML('deliveryOut','<div class="err">Email failed: '+escapeHTML(e.message)+'</div>'); }
 }
