@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DAI Activation — Vendor Tool</title>
 <!--
-  Vendor activation tool for Fire and Safety Watch. Automation, Advanced, Asset and Appearance
+  Vendor activation tool for Daemon Hazard Intelligence. Automation, Advanced, Asset and Appearance
   Intelligence keep their own activation page; this one only checks their saved licenses.
   Paste a customer's request, see whether that PC already has a license, enter the signing
   password, and it produces an Ed25519-signed activation key. The app verifies it with the
@@ -42,7 +42,7 @@
 <body>
 <div class="wrap">
   <h1>DAI Activation</h1>
-  <div class="sub">Vendor tool for Advanced Intelligence, Appearance Intelligence and Fire and Safety Watch. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
+  <div class="sub">Vendor tool for Advanced Intelligence, Appearance Intelligence and Daemon Hazard Intelligence. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
 
   <div class="card">
     <h2>1 · Paste the customer's request</h2>
@@ -89,7 +89,7 @@
 <script>
 const STORE_URL = 'https://script.google.com/macros/s/AKfycbwCw_kXz6yPJje-2H7QVPYPyvL0lc7NARCQEUv2nBcjOyp2bMUHQtVLwJ1-URbcY9uC/exec';
 const MAKES = ['DAdI', 'DApI', 'SFW'];  // Automation and Asset keys are made on the usual DAI Activation page
-const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Fire and Safety Watch' };
+const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Daemon Hazard Intelligence' };
 const PLACES = { DAdI: 'View', SFW: 'Model' };  // these activate one model at a time
 // An Advanced view's second model is numbered 10 x view + 2.
 function placeName(app, inst){
@@ -258,7 +258,7 @@ async function generate(){
     const tidBytes = new Uint8Array(8); crypto.getRandomValues(tidBytes);
     const payload = { v:2, app: req.app, hw: req.hw, exp: expStr.split('-').map(n => parseInt(n,10)), tid: bytesToB64url(tidBytes) };
     if(PLACES[req.app]) Object.assign(payload, { inst: req.inst, mid: req.mid, ver: req.ver });
-    // Fire and Safety Watch needs no model key.
+    // Daemon Hazard Intelligence needs no model key.
     if(req.app !== 'SFW') payload.emk = await lockedModelKey(req.app, keyStr, req.ek);
     const payloadB64 = jsonToB64url(payload);
     const code = 'DAI-ACT-v2.' + payloadB64 + '.' + bytesToB64url(await ed25519Sign(keyStr, payloadB64));

@@ -1,6 +1,6 @@
 # DAI activation page
 
-Vendor tool for Advanced Intelligence, Appearance Intelligence and Fire and Safety Watch, served at
+Vendor tool for Advanced Intelligence, Appearance Intelligence and Daemon Hazard Intelligence, served at
 https://daemonautomation.github.io/dai-activate/
 
 It reads a customer's activation request, searches the saved licenses for that PC, and makes the
