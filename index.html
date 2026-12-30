@@ -68,6 +68,10 @@
         <label for="exp">Expires</label>
         <input id="exp" type="date" />
       </div>
+      <div id="channelsField" style="display:none;">
+        <label for="channels">Number of channels for this model (1–9)</label>
+        <input id="channels" type="number" min="1" max="9" step="1" autocomplete="off" />
+      </div>
     </div>
     <label for="key" id="keyLabel">Signing password of the application. Never stored or sent.</label>
     <input id="key" type="text" placeholder="signing password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
@@ -90,7 +94,7 @@
 const STORE_URL = 'https://script.google.com/macros/s/AKfycbwCw_kXz6yPJje-2H7QVPYPyvL0lc7NARCQEUv2nBcjOyp2bMUHQtVLwJ1-URbcY9uC/exec';
 const MAKES = ['DAdI', 'DApI', 'SFW'];  // Automation and Asset keys are made on the usual DAI Activation page
 const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Daemon Hazard Intelligence' };
-const PLACES = { DAdI: 'View', SFW: 'Model' };  // these activate one model at a time
+const PLACES = { DAdI: 'View', SFW: 'Model' };  // these activate one model at a time, in every version, on a number of channels
 // An Advanced view's second model is numbered 10 x view + 2.
 function placeName(app, inst){
   return app === 'DAdI' && inst >= 10 ? 'View ' + Math.floor(inst / 10) + ', Model ' + inst % 10 : (PLACES[app] || 'Place') + ' ' + inst;
@@ -167,6 +171,8 @@ function parseRequest(){
     if(req.mid) pills.push(req.mid + ' v' + (req.ver || '?'));
     setHTML('reqInfo', pills.map(t => '<span class="pill">' + escapeHTML(t) + '</span>').join('') +
       (MAKES.includes(req.app) ? '' : '<div class="err">This page does not make keys for ' + NAMES[req.app] + '. Step 2 still checks this PC; make its key on the usual DAI Activation page.</div>'));
+    document.getElementById('channelsField').style.display = PLACES[req.app] ? '' : 'none';
+    document.getElementById('channels').value = '';  // chosen for each key
     // Each application has its own password, so the one typed for another application does not stay.
     if(_keyApp !== req.app) document.getElementById('key').value = '';
     _keyApp = req.app;
@@ -189,20 +195,22 @@ function licenseReport(req, data, today){
   const rows = data.matches.map(r => Object.assign({}, r, { exp: isoDate(r.exp) }));
   const known = rows.filter(r => r.same.windows && r.same.drive);
   const likely = rows.filter(r => r.same.cpu && (r.same.windows || r.same.cards));
-  const mine = known.filter(r => r.mid === req.mid && r.ver === req.ver && r.inst === req.inst);
+  // A model's license covers every version of it, in the place it was made for.
+  const mine = known.filter(r => r.mid === req.mid && r.inst === req.inst);
   const valid = mine.filter(r => r.exp >= today), web = valid.find(r => r.web);
   const last = mine.map(r => r.exp).sort().pop();
+  const more = PLACES[req.app] ? ' If they want this model on more channels, make a new key with the higher number.' : '';
   let top;
   if(known.length && !known.some(r => r.same.cpu)) top = verdict('bad', 'Same Windows and drive, but a different processor.',
     'The drive was probably moved or copied into another computer. Ask the customer before giving a key.');
   else if(web) top = verdict('good', 'This PC already has this license, until ' + web.exp + '.',
-    'It is a repair, not a new computer. Ask the customer to press Activate from web. If that does not work, a new key for this same PC is fine.');
+    'It is a repair, not a new computer. Ask the customer to press Activate from web. If that does not work, a new key for this same PC is fine.' + more);
   else if(valid.length) top = verdict('good', 'This PC already has this license, until ' + valid[0].exp + '.',
     'It is a repair, not a new computer. Its key was saved in an older way that Activate from web cannot find, so make a new key.');
   else if(mine.length) top = verdict('ask', 'This PC had this license until ' + last + '.',
     'It is the same computer. The license has expired, so this is a renewal.');
   else if(known.length) top = verdict('ask', 'We know this PC, but not with this model in this place.',
-    'It is the same computer asking for another model, another version, or another place. Compare it with the list below.');
+    'It is the same computer asking for another model or another place. For the same model on another channel, first ask the customer to press Activate from web: a key made for enough channels covers it. Otherwise make a new key.');
   else if(likely.length) top = verdict('ask', 'Probably a PC we know, with a fresh Windows or a new drive.',
     'It shares hardware with the PC below. If the customer and their story match, it is a repair: make a new key.');
   else if(rows.length) top = verdict('ask', 'Probably a new computer.',
@@ -255,9 +263,11 @@ async function generate(){
     if(!keyStr) throw new Error('Enter the ' + NAMES[req.app] + ' signing password.');
     const expStr = document.getElementById('exp').value;
     if(!expStr) throw new Error('Set an expiration date.');
+    const channels = Number(document.getElementById('channels').value);
+    if(PLACES[req.app] && !(Number.isInteger(channels) && channels >= 1 && channels <= 9)) throw new Error('Set the number of channels for this model, 1 to 9.');
     const tidBytes = new Uint8Array(8); crypto.getRandomValues(tidBytes);
     const payload = { v:2, app: req.app, hw: req.hw, exp: expStr.split('-').map(n => parseInt(n,10)), tid: bytesToB64url(tidBytes) };
-    if(PLACES[req.app]) Object.assign(payload, { inst: req.inst, mid: req.mid, ver: req.ver });
+    if(PLACES[req.app]) Object.assign(payload, { inst: req.inst, mid: req.mid, ver: req.ver, chs: channels });
     // Daemon Hazard Intelligence needs no model key.
     if(req.app !== 'SFW') payload.emk = await lockedModelKey(req.app, keyStr, req.ek);
     const payloadB64 = jsonToB64url(payload);
