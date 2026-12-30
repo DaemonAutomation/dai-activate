@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DAI Activation — Vendor Tool</title>
 <!--
-  Vendor activation tool for Daemon Hazard Intelligence. Automation, Advanced, Asset and Appearance
-  Intelligence keep their own activation page; this one only checks their saved licenses.
+  Vendor activation tool for every DAI product.
   Paste a customer's request, see whether that PC already has a license, enter the signing
   password, and it produces an Ed25519-signed activation key. The app verifies it with the
   matching public key. Signing runs in the browser and the password is never stored or sent.
@@ -42,7 +41,7 @@
 <body>
 <div class="wrap">
   <h1>DAI Activation</h1>
-  <div class="sub">Vendor tool for Advanced Intelligence, Appearance Intelligence and Daemon Hazard Intelligence. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
+  <div class="sub">Vendor tool for every DAI product. Read the customer's request, check whether this PC already has a license, then make the activation key.</div>
 
   <div class="card">
     <h2>1 · Paste the customer's request</h2>
@@ -68,6 +67,10 @@
         <label for="exp">Expires</label>
         <input id="exp" type="date" />
       </div>
+      <div id="camerasField" style="display:none;">
+        <label for="cams">Cameras (0 = Development only)</label>
+        <input id="cams" type="number" min="0" max="9" step="1" autocomplete="off" />
+      </div>
       <div id="channelsField" style="display:none;">
         <label for="channels">Number of channels for this model (1–9)</label>
         <input id="channels" type="number" min="1" max="9" step="1" autocomplete="off" />
@@ -92,7 +95,6 @@
 
 <script>
 const STORE_URL = 'https://script.google.com/macros/s/AKfycbwCw_kXz6yPJje-2H7QVPYPyvL0lc7NARCQEUv2nBcjOyp2bMUHQtVLwJ1-URbcY9uC/exec';
-const MAKES = ['DAdI', 'DApI', 'SFW'];  // Automation and Asset keys are made on the usual DAI Activation page
 const NAMES = { DAI: 'Automation Intelligence', DAdI: 'Advanced Intelligence', DAsI: 'Asset Intelligence', DApI: 'Appearance Intelligence', SFW: 'Daemon Hazard Intelligence' };
 const PLACES = { DAdI: 'View', SFW: 'Model' };  // these activate one model at a time, in every version, on a number of channels
 // An Advanced view's second model is numbered 10 x view + 2.
@@ -165,14 +167,14 @@ function parseRequest(){
     if(!Object.prototype.hasOwnProperty.call(NAMES, req.app)) throw new Error('Request is from an unknown application.');
     if(!/^[a-f0-9]{64}$/.test(req.fp || '')) throw new Error('Request has no fingerprint. Ask for a fresh one.');
     if(PLACES[req.app] && (!req.mid || !req.ver || !Number.isInteger(req.inst))) throw new Error('Request names no model. Ask for a fresh one.');
-    if(['DAdI', 'DApI'].includes(req.app) && !req.ek) throw new Error('Request is missing the encryption key. Ask for a fresh one.');
+    if(req.app !== 'SFW' && !req.ek) throw new Error('Request is missing the encryption key. Ask for a fresh one.');
     const pills = [NAMES[req.app], 'PC ' + req.fp.slice(0, 12)];
     if(req.inst !== undefined) pills.push(placeName(req.app, req.inst));
     if(req.mid) pills.push(req.mid + ' v' + (req.ver || '?'));
-    setHTML('reqInfo', pills.map(t => '<span class="pill">' + escapeHTML(t) + '</span>').join('') +
-      (MAKES.includes(req.app) ? '' : '<div class="err">This page does not make keys for ' + NAMES[req.app] + '. Step 2 still checks this PC; make its key on the usual DAI Activation page.</div>'));
+    setHTML('reqInfo', pills.map(t => '<span class="pill">' + escapeHTML(t) + '</span>').join(''));
     document.getElementById('channelsField').style.display = PLACES[req.app] ? '' : 'none';
-    document.getElementById('channels').value = '';  // chosen for each key
+    document.getElementById('camerasField').style.display = req.app === 'DAI' ? '' : 'none';
+    document.getElementById('channels').value = document.getElementById('cams').value = '';  // chosen for each key
     // Each application has its own password, so the one typed for another application does not stay.
     if(_keyApp !== req.app) document.getElementById('key').value = '';
     _keyApp = req.app;
@@ -256,7 +258,6 @@ async function generate(){
   try{
     const req = _req;
     if(!req) throw new Error('Read a valid request first (step 1).');
-    if(!MAKES.includes(req.app)) throw new Error('This page does not make keys for ' + NAMES[req.app] + '.');
     const customer = document.getElementById('customer').value.trim();
     if(!customer) throw new Error('Enter the customer, so we can recognize this PC next time.');
     const keyStr = document.getElementById('key').value.trim();
@@ -265,8 +266,11 @@ async function generate(){
     if(!expStr) throw new Error('Set an expiration date.');
     const channels = Number(document.getElementById('channels').value);
     if(PLACES[req.app] && !(Number.isInteger(channels) && channels >= 1 && channels <= 9)) throw new Error('Set the number of channels for this model, 1 to 9.');
+    const typedCameras = document.getElementById('cams').value.trim();
+    if(req.app === 'DAI' && !/^[0-9]$/.test(typedCameras)) throw new Error('Set the number of cameras, 0 to 9.');
     const tidBytes = new Uint8Array(8); crypto.getRandomValues(tidBytes);
     const payload = { v:2, app: req.app, hw: req.hw, exp: expStr.split('-').map(n => parseInt(n,10)), tid: bytesToB64url(tidBytes) };
+    if(req.app === 'DAI') payload.cams = Number(typedCameras);
     if(PLACES[req.app]) Object.assign(payload, { inst: req.inst, mid: req.mid, ver: req.ver, chs: channels });
     // Daemon Hazard Intelligence needs no model key.
     if(req.app !== 'SFW') payload.emk = await lockedModelKey(req.app, keyStr, req.ek);
